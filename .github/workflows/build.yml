@@ -1,1 +1,91 @@
+# Turns build.gradle into an installable game.
+# This file goes in:   .github/workflows/build.yml
+# build.gradle goes in the top folder of the repository.
+name: Build APK
 
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the files
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle and the Android SDK
+        run: |
+          {
+            # Work in a clean folder, so other files in the repository cannot break the build.
+            src=build.gradle
+            [ -f "$src" ] || src=$(find . -maxdepth 3 -type f -not -path './.git/*' \( -iname '*build*.gradle*' -o -iname '*gradle*.build*' \) | head -n 1)
+            if [ -z "$src" ]; then
+              echo "error: build.gradle was not found. Upload it to the top folder of the repository."
+              exit 1
+            fi
+            echo "Using $src"
+            mkdir -p "$RUNNER_TEMP/game"
+            cp "$src" "$RUNNER_TEMP/game/build.gradle"
+            echo "rootProject.name = 'KingTide'" > "$RUNNER_TEMP/game/settings.gradle"
+            echo "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8" > "$RUNNER_TEMP/game/gradle.properties"
+
+            curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.13-bin.zip
+            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/gradle-8.13/bin" >> "$GITHUB_PATH"
+
+            sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            (yes || true) | "$sdk" --licenses > /dev/null || true
+            "$sdk" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+            echo "Tools ready."
+          } 2>&1 | tee build-log.txt
+
+      - name: Build the game
+        run: |
+          log="$GITHUB_WORKSPACE/build-log.txt"
+          cd "$RUNNER_TEMP/game"
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee -a "$log"
+          cp build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/KingTide.apk"
+          ls -lh "$GITHUB_WORKSPACE/KingTide.apk"
+          echo "### King Tide is ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "Scroll down to **Artifacts** and tap **KingTide.apk** to download it." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: KingTide.apk
+          archive: false
+          if-no-files-found: error
+
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          touch build-log.txt
+          {
+            echo "### The build failed"
+            echo "Download **build-log.txt** under **Artifacts** and send it back. The main errors:"
+            echo '```'
+            grep -nE -A 4 'error:|What went wrong|Caused by' build-log.txt | head -n 60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the error log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          path: build-log.txt
+          archive: false
